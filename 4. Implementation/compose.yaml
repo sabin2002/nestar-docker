@@ -1,26 +1,27 @@
-# Nestar — microservices stack for local development
+# Nestar - microservices stack (local and cloud)
 #
-#   frontend (Next.js) ──HTTP/GraphQL + WebSocket──▶ api-gateway (nestar-api)
-#                                                     │  TCP (NestJS microservices)
-#        ┌──────────────┬───────────────┬─────────────┼──────────────┬──────────────┐
-#   member-service  property-service  community-service  social-service  ai-service ──▶ ollama
-#        └──────────────┴───────────────┴──────────────────────┘
-#                         mongo (one database per service)
-#   batch (scheduler) ──TCP──▶ property-service, member-service
+#   frontend (Next.js) --HTTP/GraphQL + WebSocket--> api-gateway
+#                                                      | TCP (NestJS microservices)
+#        member-service  property-service  community-service  social-service  ai-service --> ollama
+#              \______________ mongo (one database per service) ______________/
+#   batch (scheduler) --TCP--> property-service, member-service
 #
-# Settings can be overridden in a .env file next to this file (see .env.example).
+# Every service has its OWN Dockerfile (backend/nestar/apps/<service>/Dockerfile)
+# and its OWN tagged image (nestar/<service>:1.0).
+#
+# Run everything:            docker compose up -d --build
+# Rebuild ONE service only:  docker compose up -d --build --no-deps property-service
+# Settings and secrets come from a .env file next to this file (see .env.example). Never commit .env.
 
 x-backend: &backend
-  build:
-    context: ./backend/nestar
-  image: nestar-backend:dev
   restart: unless-stopped
   networks:
     - nestar-network
   environment: &backend-env
     NODE_ENV: development
     MONGO_DEV: mongodb://mongo:27017/nestar
-    SECRET_TOKEN: ${SECRET_TOKEN:-nestar-dev-secret-change-me}
+    SECRET_TOKEN: ${SECRET_TOKEN:?Set SECRET_TOKEN in the .env file}
+    # Service discovery: each service is found by its container name on nestar-network
     MEMBER_SERVICE_HOST: member-service
     PROPERTY_SERVICE_HOST: property-service
     COMMUNITY_SERVICE_HOST: community-service
@@ -28,19 +29,16 @@ x-backend: &backend
     AI_SERVICE_HOST: ai-service
 
 services:
+  # ---------- database ----------
   mongo:
     image: mongo:8.0
+    restart: unless-stopped
     networks:
       - nestar-network
     volumes:
       - mongo_data:/data/db
     healthcheck:
-      test:
-        - CMD
-        - mongosh
-        - --quiet
-        - --eval
-        - "quit(db.adminCommand('ping').ok ? 0 : 1)"
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand('ping').ok ? 0 : 1)"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -48,25 +46,18 @@ services:
   # ---------- AI (local LLM) ----------
   ollama:
     image: ollama/ollama:latest
+    restart: unless-stopped
     networks:
       - nestar-network
     volumes:
       - ollama_data:/root/.ollama
     ports:
-      - "127.0.0.1:11434:11434"
+      - "127.0.0.1:11435:11434" # 11435 on your PC, so it does not clash with Ollama for Windows
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 10s
       timeout: 5s
       retries: 20
-    # NVIDIA GPU (optional, much faster). Uncomment if Docker Desktop has GPU support:
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices:
-    #         - driver: nvidia
-    #           count: all
-    #           capabilities: [gpu]
 
   # Downloads the model once (about 2 GB for llama3.2), then exits.
   ollama-pull:
@@ -84,35 +75,50 @@ services:
   # ---------- microservices (TCP, not published to the host) ----------
   member-service:
     <<: *backend
-    command: ["node", "dist/apps/member-service/main"]
+    build:
+      context: ./backend/nestar
+      dockerfile: apps/member-service/Dockerfile
+    image: nestar/member-service:1.0
     depends_on:
       mongo:
         condition: service_healthy
 
   property-service:
     <<: *backend
-    command: ["node", "dist/apps/property-service/main"]
+    build:
+      context: ./backend/nestar
+      dockerfile: apps/property-service/Dockerfile
+    image: nestar/property-service:1.0
     depends_on:
       mongo:
         condition: service_healthy
 
   community-service:
     <<: *backend
-    command: ["node", "dist/apps/community-service/main"]
+    build:
+      context: ./backend/nestar
+      dockerfile: apps/community-service/Dockerfile
+    image: nestar/community-service:1.0
     depends_on:
       mongo:
         condition: service_healthy
 
   social-service:
     <<: *backend
-    command: ["node", "dist/apps/social-service/main"]
+    build:
+      context: ./backend/nestar
+      dockerfile: apps/social-service/Dockerfile
+    image: nestar/social-service:1.0
     depends_on:
       mongo:
         condition: service_healthy
 
   ai-service:
     <<: *backend
-    command: ["node", "dist/apps/ai-service/main"]
+    build:
+      context: ./backend/nestar
+      dockerfile: apps/ai-service/Dockerfile
+    image: nestar/ai-service:1.0
     environment:
       <<: *backend-env
       OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
@@ -123,7 +129,10 @@ services:
 
   batch:
     <<: *backend
-    command: ["node", "dist/apps/nestar-batch/main"]
+    build:
+      context: ./backend/nestar
+      dockerfile: apps/nestar-batch/Dockerfile
+    image: nestar/batch:1.0
     environment:
       <<: *backend-env
       PORT_BATCH: "3008"
@@ -134,7 +143,10 @@ services:
   # ---------- edge ----------
   api-gateway:
     <<: *backend
-    command: ["node", "dist/apps/nestar-api/main"]
+    build:
+      context: ./backend/nestar
+      dockerfile: apps/nestar-api/Dockerfile
+    image: nestar/api-gateway:1.0
     environment:
       <<: *backend-env
       PORT_API: "3000"
@@ -152,6 +164,8 @@ services:
   frontend:
     build:
       context: ./frontend/nestar-next
+    image: nestar/frontend:1.0
+    restart: unless-stopped
     environment:
       REACT_APP_API_URL: http://localhost:3000
       REACT_APP_API_GRAPHQL_URL: http://localhost:3000/graphql

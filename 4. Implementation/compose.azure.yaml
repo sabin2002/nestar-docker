@@ -1,0 +1,20 @@
+# Production settings for an Azure VM that uses the free Azure DNS name
+# (e.g. nestar-team.koreacentral.cloudapp.azure.com).
+# Website: https://HOST        API + chat: https://HOST:8443
+# Use together with compose.yaml:
+#   docker compose -f compose.yaml -f compose.azure.yaml up -d --build
+# Needs a .env file next to it with HOST and SECRET_TOKEN.
+
+services:
+  frontend:
+    restart: unless-stopped
+    environment:
+      REACT_APP_API_URL: https://${HOST:?Set HOST in .env}:8443
+      REACT_APP_API_GRAPHQL_URL: https://${HOST}:8443/graphql
+      REACT_APP_API_WS: wss://${HOST}:8443
+
+  mongo:
+    restart: unless-stopped
+
+  ollama:
+    restart: unless-stopped
